@@ -1,0 +1,6 @@
+{
+  "name": "Cedi Kicks",
+  "description": "Ghana Premier League team statistics and performance tracking platform with live standings, match analytics, head-to-head comparisons, player leaderboards, and admin data management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

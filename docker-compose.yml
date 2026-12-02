@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: cedikicks
+      POSTGRES_USER: cedikicks_admin
+      POSTGRES_PASSWORD: change_me_in_prod
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      SQL_HOST: postgres
+      SQL_DB_NAME: cedikicks
+      SQL_USER: cedikicks_admin
+      SQL_PASSWORD: change_me_in_prod
+      SQL_ADMIN_USER: cedikicks_admin
+      SQL_ADMIN_PASSWORD: change_me_in_prod
+    depends_on:
+      - postgres
+
+volumes:
+  pgdata:
