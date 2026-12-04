@@ -20,6 +20,7 @@ interface AdminViewProps {
   seasonId: string;
   seasons: Array<{ id: number; name: string; slug: string; startDate?: string; endDate?: string; active: boolean }>;
   onDataChanged: () => void;
+  onNavigate?: (path: string) => void;
 }
 
 type AdminTab =
@@ -49,8 +50,8 @@ interface CsvValidation {
   errors: Array<{ rowNumber: number; raw: string; reason: string }>;
 }
 
-export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataChanged }) => {
-  const { firebaseUser, dbUser, isAdmin, loading: authLoading, signIn, authFetch, authError } = useAuth();
+export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataChanged, onNavigate }) => {
+  const { dbUser, isAuthenticated, isAdmin, mfaRequired, loading: authLoading, authFetch, authError } = useAuth();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
@@ -136,6 +137,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
   };
 
   useEffect(() => {
+    if (!mSeason && seasons.length > 0) {
+      setMSeason(seasonId === 'all' ? String(seasons[0].id) : seasonId);
+    }
+  }, [seasons, seasonId, mSeason]);
+
+  useEffect(() => {
     if (isAdmin) loadAdminData();
   }, [isAdmin, seasonId]);
 
@@ -143,24 +150,26 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
     return <div className="p-8 text-sm text-slate-500">Verifying session...</div>;
   }
 
-  if (!firebaseUser) {
+  if (!isAuthenticated) {
     return (
       <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4 my-8">
         <Lock className="w-10 h-10 text-amber-600 mx-auto" aria-hidden="true" />
         <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-          Administrator Authentication Required
+          {mfaRequired ? 'Multi-Factor Verification Required' : 'Administrator Authentication Required'}
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Sign in with your authorized Google account to manage Ghana Premier League teams, players, match scores, CSV imports, and system settings.
+        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+          {mfaRequired
+            ? 'Complete your two-factor authenticator challenge on the login screen before editing Ghana Premier League records.'
+            : 'Only the Cedi Kicks administrator can edit clubs, squads, match scores, seasons, or CSV imports. Sign in with the administrator account to continue.'}
         </p>
         {authError && <ErrorMessage title="Sign-in failed" message={authError} />}
         <button
           type="button"
-          onClick={signIn}
+          onClick={() => onNavigate?.('/login')}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-sm font-semibold bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer"
         >
           <LogIn className="w-4 h-4" aria-hidden="true" />
-          Sign in with Google
+          <span>{mfaRequired ? 'Complete MFA Verification' : 'Go to Login Page'}</span>
         </button>
       </div>
     );
@@ -168,14 +177,30 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
 
   if (!isAdmin) {
     return (
-      <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 my-8">
+      <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-4 my-8">
         <Lock className="w-10 h-10 text-rose-600 mx-auto" aria-hidden="true" />
         <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
           Administrator Access Restricted
         </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Signed in as <strong>{dbUser?.email}</strong> (role: <code>{dbUser?.role}</code>). Contact a Cedi Kicks administrator to grant admin privileges.
+        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+          Signed in as <strong>{dbUser?.email}</strong> (role: <code>{dbUser?.role}</code>). Only the administrator is permitted to edit the dataset on Cedi Kicks.
         </p>
+        <div className="flex flex-wrap justify-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => onNavigate?.('/profile')}
+            className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 cursor-pointer"
+          >
+            View Usage Profile
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('/dashboard')}
+            className="px-4 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            Return to Dashboard
+          </button>
+        </div>
       </div>
     );
   }
@@ -208,6 +233,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
 
     notify('ok', editingMatchId ? 'Match updated and standings recalculated.' : 'Match created and standings recalculated.');
     setEditingMatchId(null);
+    setMDate('2026-12-08T15:00');
+    setMAtt('18500');
     await loadAdminData();
     onDataChanged();
   };
@@ -395,13 +422,25 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-          Administrator Dashboard
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-          Manage clubs, squads, match results, CSV ingestion, exports, and system health.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+            Administrator Dashboard
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Manage clubs, squads, match results, CSV ingestion, exports, and system health. Only administrators can edit dataset records.
+          </p>
+        </div>
+
+        {dbUser && !dbUser.mfaEnabled && onNavigate && (
+          <button
+            type="button"
+            onClick={() => onNavigate('/profile')}
+            className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 whitespace-nowrap cursor-pointer"
+          >
+            Enable Multi-Factor Auth in Profile →
+          </button>
+        )}
       </div>
 
       {banner && (
@@ -574,7 +613,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
                 {editingMatchId ? 'Save Match Changes' : 'Save Match & Update Standings'}
               </button>
               {editingMatchId && (
-                <button type="button" onClick={() => setEditingMatchId(null)} className="px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMatchId(null);
+                    setMDate('2026-12-08T15:00');
+                    setMAtt('18500');
+                  }}
+                  className="px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 cursor-pointer"
+                >
                   Cancel
                 </button>
               )}
@@ -615,9 +662,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
                             setMWeek(String(m.matchweek));
                             setMHome(String(m.homeTeamId));
                             setMAway(String(m.awayTeamId));
+                            const parsedDate = m.matchDate ? new Date(m.matchDate) : null;
+                            if (parsedDate && !Number.isNaN(parsedDate.getTime())) {
+                              setMDate(parsedDate.toISOString().slice(0, 16));
+                            }
                             setMStatus(m.status === 'scheduled' ? 'scheduled' : 'completed');
                             setMHs(String(m.homeScore ?? 0));
                             setMAs(String(m.awayScore ?? 0));
+                            setMAtt(m.attendance != null ? String(m.attendance) : '');
                           }}
                           className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                         >
@@ -839,70 +891,72 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-display text-xs font-bold text-slate-900 dark:text-white">
               Registered Clubs ({teams.length})
             </div>
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-500">
-                  <th className="py-2.5 px-4 text-left">Club</th>
-                  <th className="py-2.5 px-3 text-left">City / Stadium</th>
-                  <th className="py-2.5 px-3 text-left">Colors</th>
-                  <th className="py-2.5 px-3 text-left">Status</th>
-                  <th className="py-2.5 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {teams.map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-white">
-                      {t.name} ({t.abbreviation})
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
-                      {t.city} · {t.stadium}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0 inline-block"
-                          style={{ backgroundColor: t.primaryColor }}
-                          title={`Primary: ${t.primaryColor}`}
-                        />
-                        <span
-                          className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0 inline-block"
-                          style={{ backgroundColor: t.secondaryColor }}
-                          title={`Secondary: ${t.secondaryColor}`}
-                        />
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          t.active
-                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
-                      >
-                        {t.active ? 'Active' : 'Inactive'}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4 text-right space-x-3">
-                      <button
-                        type="button"
-                        onClick={() => handleStartEditTeam(t)}
-                        className="text-emerald-700 dark:text-emerald-400 hover:underline font-medium cursor-pointer"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleTeamActive(t)}
-                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline cursor-pointer"
-                      >
-                        {t.active ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-500">
+                    <th className="py-2.5 px-4 text-left">Club</th>
+                    <th className="py-2.5 px-3 text-left">City / Stadium</th>
+                    <th className="py-2.5 px-3 text-left">Colors</th>
+                    <th className="py-2.5 px-3 text-left">Status</th>
+                    <th className="py-2.5 px-4 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {teams.map((t) => (
+                    <tr key={t.id}>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-white">
+                        {t.name} ({t.abbreviation})
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                        {t.city} · {t.stadium}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0 inline-block"
+                            style={{ backgroundColor: t.primaryColor }}
+                            title={`Primary: ${t.primaryColor}`}
+                          />
+                          <span
+                            className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0 inline-block"
+                            style={{ backgroundColor: t.secondaryColor }}
+                            title={`Secondary: ${t.secondaryColor}`}
+                          />
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                            t.active
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {t.active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 text-right space-x-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditTeam(t)}
+                          className="text-emerald-700 dark:text-emerald-400 hover:underline font-medium cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleTeamActive(t)}
+                          className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline cursor-pointer"
+                        >
+                          {t.active ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -1216,36 +1270,38 @@ export const AdminView: React.FC<AdminViewProps> = ({ seasonId, seasons, onDataC
       {/* User Management */}
       {tab === 'users' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-          <table className="w-full text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-500">
-                <th className="py-2.5 px-4 text-left">Email</th>
-                <th className="py-2.5 px-3 text-left">Name</th>
-                <th className="py-2.5 px-3 text-left">Role</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {userList.map((u) => (
-                <tr key={u.id}>
-                  <td className="py-2.5 px-4 font-medium">{u.email}</td>
-                  <td className="py-2.5 px-3">{u.displayName ?? '—'}</td>
-                  <td className="py-2.5 px-3 font-mono font-semibold">{u.role}</td>
-                  <td className="py-2.5 px-4 text-right">
-                    {u.id !== dbUser?.id && (
-                      <button
-                        type="button"
-                        onClick={() => handleRoleToggle(u.id, u.role === 'admin' ? 'user' : 'admin')}
-                        className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                      >
-                        Make {u.role === 'admin' ? 'User' : 'Admin'}
-                      </button>
-                    )}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-500">
+                  <th className="py-2.5 px-4 text-left">Email</th>
+                  <th className="py-2.5 px-3 text-left">Name</th>
+                  <th className="py-2.5 px-3 text-left">Role</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {userList.map((u) => (
+                  <tr key={u.id}>
+                    <td className="py-2.5 px-4 font-medium">{u.email}</td>
+                    <td className="py-2.5 px-3">{u.displayName ?? '—'}</td>
+                    <td className="py-2.5 px-3 font-mono font-semibold">{u.role}</td>
+                    <td className="py-2.5 px-4 text-right">
+                      {u.id !== dbUser?.id && (
+                        <button
+                          type="button"
+                          onClick={() => handleRoleToggle(u.id, u.role === 'admin' ? 'user' : 'admin')}
+                          className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Make {u.role === 'admin' ? 'User' : 'Admin'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

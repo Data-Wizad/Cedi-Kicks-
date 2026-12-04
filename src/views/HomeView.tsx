@@ -31,6 +31,7 @@ import { StatCard } from '../components/StatCard';
 import { MatchCard } from '../components/MatchCard';
 import { TeamBadge } from '../components/TeamBadge';
 import { ErrorMessage, LoadingSkeleton } from '../components/FeedbackStates';
+import heroGhanaStadiumImg from '../assets/images/hero_ghana_stadium_1796221319945.jpg';
 
 interface HomeViewProps {
   seasonId: string;
@@ -122,7 +123,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ seasonId, onNavigate }) => {
       <section className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 min-h-[280px] flex items-end">
         {!heroImgFailed ? (
           <img
-            src="/src/assets/images/hero_ghana_stadium_1796221319945.jpg"
+            src={heroGhanaStadiumImg}
             alt="Ghana Premier League stadium pitch under evening floodlights"
             referrerPolicy="no-referrer"
             onError={() => setHeroImgFailed(true)}
@@ -381,17 +382,26 @@ export const HomeView: React.FC<HomeViewProps> = ({ seasonId, onNavigate }) => {
         </section>
 
         <section className="space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Upcoming Fixtures
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('/matches')}
-              className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-            >
-              Schedule →
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onNavigate('/predictions')}
+                className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                ML Predictions
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('/matches')}
+                className="text-xs font-medium text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Schedule →
+              </button>
+            </div>
           </div>
           <div className="space-y-3">
             {upcomingMatches.length > 0 ? (

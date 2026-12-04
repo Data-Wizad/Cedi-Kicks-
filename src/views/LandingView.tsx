@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, ChevronRight } from 'lucide-react';
 import type { SeasonOption } from '../components/AppShell';
+import { useAuth } from '../context/AuthContext';
 import { apiGet } from '../lib/api';
 import type { MatchRecord, TeamRecord, TeamStanding } from '../lib/analytics';
 import { TeamBadge } from '../components/TeamBadge';
 import { StandingsTable } from '../components/StandingsTable';
 import { FormIndicator } from '../components/FormIndicator';
+import accraStadiumImg from '../assets/images/accra_sports_stadium_ghana_1796228807376.jpg';
+import matchdayAtmosphereImg from '../assets/images/matchday_atmosphere_1796221319981.jpg';
 
 interface LandingViewProps {
   seasonId: string;
@@ -22,6 +25,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onSeasonChange,
   onNavigate,
 }) => {
+  const { isAuthenticated, isAdmin } = useAuth();
   const [standings, setStandings] = useState<TeamStanding[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [teams, setTeams] = useState<TeamRecord[]>([]);
@@ -82,7 +86,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
       {/* Top Bar Contract: strictly 3 zones separated by gap-8 */}
       <header className="sticky top-0 z-40 h-16 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-[1200px] h-full mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
+        <div className="max-w-[1200px] h-full mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6 lg:gap-8">
           <a
             href="/"
             onClick={(e) => {
@@ -148,17 +152,27 @@ export const LandingView: React.FC<LandingViewProps> = ({
             >
               About
             </a>
+            <a
+              href={isAuthenticated ? '/profile' : '/login'}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(isAuthenticated ? '/profile' : '/login');
+              }}
+              className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              {isAuthenticated ? 'Usage Profile' : 'Sign In'}
+            </a>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
             {seasons && seasons.length > 0 && onSeasonChange && (
-              <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-1">
+              <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-2 sm:px-2.5 py-1 max-w-[126px] sm:max-w-none">
                 <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider hidden sm:inline">Season:</span>
                 <select
                   aria-label="Filter Season"
                   value={seasonId}
                   onChange={(e) => onSeasonChange(e.target.value)}
-                  className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white border-0 focus:ring-0 cursor-pointer py-0.5 pr-1 outline-hidden"
+                  className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white border-0 focus:ring-0 cursor-pointer py-0.5 pr-1 outline-hidden w-full sm:w-auto truncate"
                 >
                   <option value="all" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">All Seasons</option>
                   {seasons.map((s) => (
@@ -172,7 +186,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('/dashboard')}
-              className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 sm:px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Open Dashboard
             </button>
@@ -186,7 +200,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
           <div className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 min-h-[420px] lg:min-h-[480px] flex items-end">
             {!heroImgFailed ? (
               <img
-                src="/src/assets/images/accra_sports_stadium_ghana_1796228807376.jpg"
+                src={accraStadiumImg}
                 alt="Accra Sports Stadium pitch under vibrant floodlights with passionate Ghanaian fans"
                 referrerPolicy="no-referrer"
                 onError={() => setHeroImgFailed(true)}
@@ -434,7 +448,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
               <div className="md:col-span-2 relative min-h-[200px] bg-slate-900">
                 {!pitchImgFailed ? (
                   <img
-                    src="/src/assets/images/matchday_atmosphere_1796221319981.jpg"
+                    src={matchdayAtmosphereImg}
                     alt="Matchday football on Ghana Premier League turf"
                     referrerPolicy="no-referrer"
                     onError={() => setPitchImgFailed(true)}
@@ -668,39 +682,57 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       {/* Quiet Footer */}
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 text-xs text-slate-500 dark:text-slate-400">
-          <div className="space-y-1">
-            <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
-              Cedi Kicks
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+            <div className="space-y-1">
+              <div className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                Cedi Kicks
+              </div>
+              <p>Ghana Premier League Club Performance &amp; Match Intelligence Platform</p>
             </div>
-            <p>Ghana Premier League Club Performance &amp; Match Intelligence Platform</p>
+
+            <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-5">
+              {[
+                ['Dashboard', '/dashboard'],
+                ['Teams', '/teams'],
+                ['Standings', '/standings'],
+                ['Matches', '/matches'],
+                ['Players', '/players'],
+                ['Comparison', '/comparison'],
+                ['Analytics', '/analytics'],
+                [isAuthenticated ? 'Usage Profile' : 'Sign In', isAuthenticated ? '/profile' : '/login'],
+                ...(isAdmin ? [['Admin Portal', '/admin']] : []),
+                ['About', '/about'],
+              ].map(([label, href]) => (
+                <a
+                  key={href}
+                  href={href}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate(href);
+                  }}
+                  className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0"
+                >
+                  {label}
+                </a>
+              ))}
+            </nav>
           </div>
 
-          <nav aria-label="Footer navigation" className="flex flex-wrap items-center gap-5">
-            {[
-              ['Dashboard', '/dashboard'],
-              ['Teams', '/teams'],
-              ['Standings', '/standings'],
-              ['Matches', '/matches'],
-              ['Players', '/players'],
-              ['Comparison', '/comparison'],
-              ['Analytics', '/analytics'],
-              ['Admin Portal', '/admin'],
-              ['About', '/about'],
-            ].map(([label, href]) => (
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <p>
+              &copy; 2026{' '}
               <a
-                key={href}
-                href={href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onNavigate(href);
-                }}
-                className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0"
+                href="https://github.com/Data-Wizad"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-2"
               >
-                {label}
+                Data-Wizad
               </a>
-            ))}
-          </nav>
+              . All rights reserved.
+            </p>
+          </div>
         </div>
       </footer>
     </div>

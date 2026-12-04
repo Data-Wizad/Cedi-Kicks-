@@ -15,7 +15,9 @@ import {
   Shield,
   ShieldCheck,
   Sun,
+  Target,
   Trophy,
+  UserCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -51,7 +53,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   breadcrumb,
   children,
 }) => {
-  const { dbUser, firebaseUser, isAdmin, signIn, signOut } = useAuth();
+  const { dbUser, isAuthenticated, isAdmin, mfaRequired, signOut } = useAuth();
   const { mode, setMode } = useTheme();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -64,6 +66,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     { label: 'Players', path: '/players', icon: Users },
     { label: 'Comparison', path: '/comparison', icon: GitCompare },
     { label: 'Analytics', path: '/analytics', icon: BarChart3 },
+    { label: 'Predictions', path: '/predictions', icon: Target },
     { label: 'About', path: '/about', icon: Info },
   ];
 
@@ -123,20 +126,40 @@ export const AppShell: React.FC<AppShellProps> = ({
           );
         })}
 
-        <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800">
+        <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
           <button
             type="button"
-            onClick={() => handleNav('/admin')}
-            aria-current={isActivePath('/admin') ? 'page' : undefined}
+            onClick={() => handleNav(isAuthenticated ? '/profile' : '/login')}
+            aria-current={isActivePath('/profile') || isActivePath('/login') ? 'page' : undefined}
             className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              isActivePath('/admin')
-                ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+              isActivePath('/profile') || isActivePath('/login')
+                ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
           >
-            <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{isAdmin ? 'Admin Dashboard' : 'Admin Portal'}</span>
+            {isAuthenticated ? (
+              <UserCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>{isAuthenticated ? 'Usage Profile' : 'Sign In'}</span>
           </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => handleNav('/admin')}
+              aria-current={isActivePath('/admin') ? 'page' : undefined}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                isActivePath('/admin')
+                  ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Admin Dashboard</span>
+            </button>
+          )}
         </div>
       </nav>
 
@@ -252,11 +275,19 @@ export const AppShell: React.FC<AppShellProps> = ({
               <PWAInstallButton />
             </div>
 
-            {firebaseUser ? (
+            {isAuthenticated && dbUser ? (
               <div className="flex items-center gap-2">
-                <span className="hidden md:inline text-xs text-slate-600 dark:text-slate-300 max-w-[140px] truncate">
-                  {dbUser?.displayName || firebaseUser.email}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => handleNav('/profile')}
+                  aria-label="Open usage profile"
+                  className="h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  {dbUser.mfaEnabled && (
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="max-w-[130px] truncate">{dbUser.displayName || dbUser.email}</span>
+                </button>
                 <button
                   type="button"
                   onClick={signOut}
@@ -270,11 +301,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={signIn}
+                onClick={() => handleNav('/login')}
                 className="h-8 px-3 rounded-lg text-xs font-medium bg-emerald-700 text-white hover:bg-emerald-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sign In</span>
+                <span>{mfaRequired ? 'Verify MFA' : 'Sign In'}</span>
               </button>
             )}
           </div>
@@ -289,7 +320,18 @@ export const AppShell: React.FC<AppShellProps> = ({
             <Activity className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             <span>Cedi Kicks · Ghana Premier League Analytics</span>
           </div>
-          <span>Development dataset labeled clearly · Derived automatically from match records</span>
+          <span>
+            &copy; 2026{' '}
+            <a
+              href="https://github.com/Data-Wizad"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-slate-700 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline underline-offset-2"
+            >
+              Data-Wizad
+            </a>
+            . All rights reserved.
+          </span>
         </footer>
       </div>
 

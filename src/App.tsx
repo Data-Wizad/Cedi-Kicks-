@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AuthProvider } from './context/AuthContext';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { AppShell, SeasonOption } from './components/AppShell';
 import { SearchModal } from './components/SearchModal';
 import { apiGet } from './lib/api';
 import { LandingView } from './views/LandingView';
+import { LoginView } from './views/LoginView';
+import { ProfileView } from './views/ProfileView';
 import { HomeView } from './views/HomeView';
 import { TeamsView } from './views/TeamsView';
 import { TeamProfileView } from './views/TeamProfileView';
@@ -15,6 +17,7 @@ import { PlayersView } from './views/PlayersView';
 import { PlayerProfileView } from './views/PlayerProfileView';
 import { ComparisonView } from './views/ComparisonView';
 import { AnalyticsView } from './views/AnalyticsView';
+import { PredictionsView } from './views/PredictionsView';
 import { AboutView } from './views/AboutView';
 import { AdminView } from './views/AdminView';
 
@@ -22,13 +25,15 @@ function getPathname(): string {
   return window.location.pathname || '/';
 }
 
-export default function App() {
+function AppContent() {
+  const { isAuthenticated, trackActivity } = useAuth();
   const [path, setPath] = useState<string>(getPathname);
   const [seasons, setSeasons] = useState<SeasonOption[]>([]);
   const [seasonsLoaded, setSeasonsLoaded] = useState(false);
   const [selectedSeasonId, setSelectedSeasonId] = useState<string>('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const lastTrackedPathRef = useRef<string>('');
 
   const loadSeasons = useCallback(async () => {
     try {
@@ -99,9 +104,18 @@ export default function App() {
   } else if (path === '/analytics') {
     breadcrumb = ['Cedi Kicks', 'Analytics'];
     viewTitle = 'Performance Analytics – Cedi Kicks';
+  } else if (path === '/predictions') {
+    breadcrumb = ['Cedi Kicks', 'ML Predictions'];
+    viewTitle = 'ML Match Scoreline Predictor – Cedi Kicks';
   } else if (path === '/about') {
     breadcrumb = ['Cedi Kicks', 'About'];
     viewTitle = 'About & Methodology – Cedi Kicks';
+  } else if (path === '/login') {
+    breadcrumb = ['Cedi Kicks', 'Sign In'];
+    viewTitle = 'Sign In & Multi-Factor Verification – Cedi Kicks';
+  } else if (path === '/profile') {
+    breadcrumb = ['Cedi Kicks', 'Usage Profile'];
+    viewTitle = 'Usage Profile & Security – Cedi Kicks';
   } else if (path === '/admin') {
     breadcrumb = ['Cedi Kicks', 'Admin Dashboard'];
     viewTitle = 'Admin Dashboard – Cedi Kicks';
@@ -110,6 +124,14 @@ export default function App() {
   useEffect(() => {
     document.title = viewTitle;
   }, [viewTitle]);
+
+  useEffect(() => {
+    if (!isAuthenticated || path === '/login' || path === '/' || path === '') return;
+    if (lastTrackedPathRef.current === path) return;
+    lastTrackedPathRef.current = path;
+    const section = path.split('/').filter(Boolean)[0] || 'dashboard';
+    trackActivity('page_view', section, `Viewed ${breadcrumb.slice(1).join(' / ') || section}`);
+  }, [isAuthenticated, path, trackActivity]);
 
   const effectiveSeason = selectedSeasonId || 'all';
 
@@ -211,8 +233,20 @@ export default function App() {
         />
       );
     }
+    if (path === '/predictions') {
+      return (
+        <PredictionsView
+          key={`predictions-${effectiveSeason}-${refreshTick}`}
+          seasonId={effectiveSeason}
+          onNavigate={navigate}
+        />
+      );
+    }
     if (path === '/about') {
       return <AboutView onNavigate={navigate} />;
+    }
+    if (path === '/profile') {
+      return <ProfileView onNavigate={navigate} />;
     }
     if (path === '/admin') {
       return (
@@ -220,6 +254,7 @@ export default function App() {
           seasonId={effectiveSeason}
           seasons={seasons}
           onDataChanged={() => setRefreshTick((t) => t + 1)}
+          onNavigate={navigate}
         />
       );
     }
@@ -236,42 +271,53 @@ export default function App() {
     seasons.find((s) => String(s.id) === effectiveSeason)?.name ?? '';
 
   const isLandingRoute = path === '/' || path === '';
+  const isLoginRoute = path === '/login';
 
+  return (
+    <>
+      {isLoginRoute ? (
+        <LoginView onNavigate={navigate} />
+      ) : isLandingRoute ? (
+        seasonsLoaded ? (
+          <LandingView
+            seasonId={effectiveSeason}
+            seasonName={activeSeasonName}
+            seasons={seasons}
+            onSeasonChange={setSelectedSeasonId}
+            onNavigate={navigate}
+          />
+        ) : (
+          <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-sm text-slate-500">
+            Loading Cedi Kicks...
+          </div>
+        )
+      ) : (
+        <AppShell
+          currentPath={path}
+          onNavigate={navigate}
+          seasons={seasons}
+          selectedSeasonId={effectiveSeason}
+          onSeasonChange={setSelectedSeasonId}
+          onOpenSearch={() => setSearchOpen(true)}
+          breadcrumb={breadcrumb}
+        >
+          {seasonsLoaded ? renderRoute() : <div className="py-12 text-sm text-slate-500">Loading Cedi Kicks...</div>}
+        </AppShell>
+      )}
+      <SearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={navigate}
+      />
+    </>
+  );
+}
+
+export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        {isLandingRoute ? (
-          seasonsLoaded ? (
-            <LandingView
-              seasonId={effectiveSeason}
-              seasonName={activeSeasonName}
-              seasons={seasons}
-              onSeasonChange={setSelectedSeasonId}
-              onNavigate={navigate}
-            />
-          ) : (
-            <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-sm text-slate-500">
-              Loading Cedi Kicks...
-            </div>
-          )
-        ) : (
-          <AppShell
-            currentPath={path}
-            onNavigate={navigate}
-            seasons={seasons}
-            selectedSeasonId={effectiveSeason}
-            onSeasonChange={setSelectedSeasonId}
-            onOpenSearch={() => setSearchOpen(true)}
-            breadcrumb={breadcrumb}
-          >
-            {seasonsLoaded ? renderRoute() : <div className="py-12 text-sm text-slate-500">Loading Cedi Kicks...</div>}
-          </AppShell>
-        )}
-        <SearchModal
-          open={searchOpen}
-          onClose={() => setSearchOpen(false)}
-          onNavigate={navigate}
-        />
+        <AppContent />
       </AuthProvider>
     </ThemeProvider>
   );

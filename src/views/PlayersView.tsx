@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { apiGet, calculateAge } from '../lib/api';
 import type { PlayerAggregate, TeamRecord } from '../lib/analytics';
 import { TeamBadge } from '../components/TeamBadge';
@@ -18,6 +19,7 @@ interface PlayersPayload {
 }
 
 export const PlayersView: React.FC<PlayersViewProps> = ({ seasonId, onNavigate }) => {
+  const { trackActivity } = useAuth();
   const [data, setData] = useState<PlayersPayload | null>(null);
   const [teamFilter, setTeamFilter] = useState('');
   const [posFilter, setPosFilter] = useState('ALL');
@@ -61,6 +63,7 @@ export const PlayersView: React.FC<PlayersViewProps> = ({ seasonId, onNavigate }
 
         <a
           href={`/api/export/players.csv?seasonId=${encodeURIComponent(seasonId)}`}
+          onClick={() => trackActivity('export', 'players', 'Exported Player Statistics CSV')}
           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
         >
           <Download className="w-3.5 h-3.5" aria-hidden="true" />

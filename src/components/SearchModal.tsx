@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { apiGet, formatShortDate } from '../lib/api';
 import type { MatchRecord, PlayerRecord, TeamRecord } from '../lib/analytics';
 import { TeamBadge } from './TeamBadge';
@@ -18,6 +19,7 @@ interface SearchModalProps {
 }
 
 export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onNavigate }) => {
+  const { trackActivity } = useAuth();
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResults | null>(null);
   const [loading, setLoading] = useState(false);
@@ -55,6 +57,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({ open, onClose, onNavig
   if (!open) return null;
 
   const go = (path: string) => {
+    if (query.trim()) {
+      trackActivity('search', 'search', `Searched for "${query.trim().slice(0, 60)}"`);
+    }
     onNavigate(path);
     onClose();
   };

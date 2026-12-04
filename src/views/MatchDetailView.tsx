@@ -4,6 +4,7 @@ import { apiGet, formatKickoffTime, formatShortDate } from '../lib/api';
 import type { MatchRecord, PlayerMatchStatRecord, PlayerRecord, TeamRecord } from '../lib/analytics';
 import { TeamBadge } from '../components/TeamBadge';
 import { ErrorMessage, LoadingSkeleton } from '../components/FeedbackStates';
+import matchdayAtmosphereImg from '../assets/images/matchday_atmosphere_1796221319981.jpg';
 
 interface MatchEventRecord {
   id: number;
@@ -15,6 +16,17 @@ interface MatchEventRecord {
   detail: string | null;
 }
 
+interface MatchDetailPrediction {
+  expectedHomeGoals: number;
+  expectedAwayGoals: number;
+  predictedScoreline: { homeGoals: number; awayGoals: number; probability: number };
+  homeWinProb: number;
+  drawProb: number;
+  awayWinProb: number;
+  over25Prob: number;
+  bttsProb: number;
+}
+
 interface MatchDetailResponse {
   match: MatchRecord;
   events: MatchEventRecord[];
@@ -22,6 +34,7 @@ interface MatchDetailResponse {
   teams: TeamRecord[];
   players: PlayerRecord[];
   competitions: Array<{ id: number; name: string }>;
+  prediction?: MatchDetailPrediction | null;
 }
 
 interface MatchDetailViewProps {
@@ -55,7 +68,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({ matchId, onNav
   if (loading && !data) return <LoadingSkeleton />;
   if (error || !data) return <ErrorMessage message={error || 'Match not found.'} onRetry={load} />;
 
-  const { match, events, playerStats, teams, players, competitions } = data;
+  const { match, events, playerStats, teams, players, competitions, prediction } = data;
   const teamMap = new Map(teams.map((t) => [t.id, t]));
   const playerMap = new Map(players.map((p) => [p.id, p]));
   const home = teamMap.get(match.homeTeamId);
@@ -93,7 +106,7 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({ matchId, onNav
       <section className="relative rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900 p-6 sm:p-8 text-white">
         {!imgFailed ? (
           <img
-            src="/src/assets/images/matchday_atmosphere_1796221319981.jpg"
+            src={matchdayAtmosphereImg}
             alt="Matchday pitch atmosphere"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
@@ -167,6 +180,33 @@ export const MatchDetailView: React.FC<MatchDetailViewProps> = ({ matchId, onNav
           </div>
         </div>
       </section>
+
+      {match.status === 'scheduled' && prediction && (
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+              ML Scoreline Forecast · Dixon-Coles Poisson + Elo Model
+            </div>
+            <div className="font-display text-lg font-bold text-slate-900 dark:text-white font-mono tabular-nums">
+              Predicted Score: {prediction.predictedScoreline.homeGoals} - {prediction.predictedScoreline.awayGoals}{' '}
+              <span className="text-sm font-normal text-slate-500">
+                ({prediction.predictedScoreline.probability.toFixed(1)}% likely · xG {prediction.expectedHomeGoals.toFixed(2)} vs {prediction.expectedAwayGoals.toFixed(2)})
+              </span>
+            </div>
+            <div className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+              Win {home?.abbreviation}: {prediction.homeWinProb}% · Draw: {prediction.drawProb}% · Win {away?.abbreviation}: {prediction.awayWinProb}% · Over 2.5: {prediction.over25Prob.toFixed(0)}%
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('/predictions')}
+            className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-auto"
+          >
+            Inspect Scoreline Matrix →
+          </button>
+        </section>
+      )}
 
       {/* Match Events & Team Comparison */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

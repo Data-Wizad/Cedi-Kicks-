@@ -17,8 +17,28 @@ export const users = pgTable('users', {
   email: text('email').notNull(),
   displayName: text('display_name'),
   role: text('role').notNull().default('user'), // 'user' | 'admin'
+  passwordHash: text('password_hash'),
+  mfaEnabled: boolean('mfa_enabled').notNull().default(false),
+  mfaMethod: text('mfa_method').notNull().default('none'), // 'none' | 'totp'
+  mfaSecret: text('mfa_secret'),
+  mfaPendingSecret: text('mfa_pending_secret'),
+  mfaRecoveryHashes: text('mfa_recovery_hashes'),
+  lastLoginAt: timestamp('last_login_at'),
+  loginCount: integer('login_count').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const userActivityLogs = pgTable('user_activity_logs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  eventType: text('event_type').notNull(), // 'sign_in' | 'mfa_verified' | 'page_view' | 'export' | 'search' | 'profile_update' | 'mfa_enrolled' | 'mfa_disabled'
+  section: text('section').notNull(), // 'dashboard' | 'standings' | 'teams' | 'matches' | 'players' | 'comparison' | 'analytics' | 'admin' | 'auth' | 'profile'
+  detail: text('detail').notNull(),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
 export const countries = pgTable('countries', {

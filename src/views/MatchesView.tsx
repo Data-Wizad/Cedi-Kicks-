@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { apiGet, formatNumericDate } from '../lib/api';
 import type { MatchRecord, TeamRecord } from '../lib/analytics';
 import { MatchCard } from '../components/MatchCard';
@@ -17,6 +18,7 @@ interface MatchesPayload {
 }
 
 export const MatchesView: React.FC<MatchesViewProps> = ({ seasonId, onNavigate }) => {
+  const { trackActivity } = useAuth();
   const [data, setData] = useState<MatchesPayload | null>(null);
   const [teamFilter, setTeamFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -71,13 +73,23 @@ export const MatchesView: React.FC<MatchesViewProps> = ({ seasonId, onNavigate }
           </p>
         </div>
 
-        <a
-          href={`/api/export/matches.csv?seasonId=${encodeURIComponent(seasonId)}`}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-        >
-          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-          Export CSV
-        </a>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('/predictions')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-emerald-700 text-white hover:bg-emerald-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            ML Scoreline Predictor
+          </button>
+          <a
+            href={`/api/export/matches.csv?seasonId=${encodeURIComponent(seasonId)}`}
+            onClick={() => trackActivity('export', 'matches', 'Exported Match Results CSV')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            Export CSV
+          </a>
+        </div>
       </div>
 
       {/* Filters */}

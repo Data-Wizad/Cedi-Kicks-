@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import http from 'http';
 import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import QRCode from 'qrcode';
 import { eq, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
@@ -29,8 +31,40 @@ import {
   listTeams,
   recordAuditLog,
 } from './src/db/queries.ts';
-import { getAllUsers, updateUserRole } from './src/db/users.ts';
-import { AuthRequest, optionalAuth, requireAdmin, requireAuth } from './src/middleware/auth.ts';
+import {
+  claimInitialAdminPassword,
+  createPasswordUser,
+  getAdminBootstrapStatus,
+  getAllUsers,
+  getUserByEmail,
+  getUserById,
+  getUserUsageSummary,
+  isConfiguredAdminEmail,
+  recordUserActivity,
+  recordUserLogin,
+  updateUserRole,
+} from './src/db/users.ts';
+import {
+  AuthRequest,
+  optionalAuth,
+  requireAdmin,
+  requireAuth,
+  requireMfaVerified,
+} from './src/middleware/auth.ts';
+import {
+  buildOtpAuthUri,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hashPassword,
+  hashRecoveryCode,
+  signAuthToken,
+  toPublicUser,
+  validatePasswordStrength,
+  verifyAndConsumeRecoveryCode,
+  verifyAuthToken,
+  verifyPassword,
+  verifyTotpCode,
+} from './src/lib/security.ts';
 import {
   calculateAnalyticalRankings,
   calculateHeadToHead,
@@ -40,6 +74,7 @@ import {
   generateAnalyticalInsights,
   validateMatchPayload,
 } from './src/lib/analytics.ts';
+import { TrainingHorizon, trainScorelineModel } from './src/lib/mlPredictor.ts';
 import {
   CSVProvider,
   ExternalAPIProvider,
@@ -69,7 +104,7 @@ app.use((_req, res, next) => {
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 function rateLimit(maxPerMinute: number) {
   return (req: Request, res: Response, next: NextFunction) => {
-    const key = `${req.ip || 'unknown'}:${req.baseUrl}`;
+    const key = `${req.ip || 'unknown'}:${req.path}`;
     const now = Date.now();
     const bucket = rateBuckets.get(key);
     if (!bucket || now > bucket.resetAt) {
@@ -84,8 +119,11 @@ function rateLimit(maxPerMinute: number) {
   };
 }
 
-// Ensure initial development data exists lazily on first API call (no top-level startup probe)
-app.use('/api', async (_req, _res, next) => {
+// Ensure initial development data exists lazily on first data API call (skip /api/health)
+app.use('/api', async (req, _res, next) => {
+  if (req.path === '/health') {
+    return next();
+  }
   try {
     await ensureSeedData();
     next();
@@ -124,6 +162,27 @@ function slugify(text: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+function setSessionCookie(res: Response, req: Request, token: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie('ck_session', token, {
+    httpOnly: true,
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+}
+
+function clearSessionCookie(res: Response, req: Request) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie('ck_session', {
+    httpOnly: true,
+    path: '/',
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+  });
+}
+
 // -------------------- PUBLIC API ROUTES --------------------
 
 app.get('/api/health', async (_req, res) => {
@@ -147,9 +206,620 @@ app.get('/api/health', async (_req, res) => {
 
 app.get('/api/me', optionalAuth, (req: AuthRequest, res) => {
   if (!req.dbUser) {
-    return res.json({ authenticated: false, user: null });
+    return res.json({
+      authenticated: false,
+      mfaRequired: false,
+      mfaVerified: false,
+      user: null,
+    });
   }
-  res.json({ authenticated: true, user: req.dbUser });
+  const mfaRequired = Boolean(req.dbUser.mfaEnabled && !req.mfaVerified);
+  res.json({
+    authenticated: true,
+    mfaRequired,
+    mfaVerified: Boolean(req.mfaVerified),
+    user: toPublicUser(req.dbUser),
+  });
+});
+
+// -------------------- AUTHENTICATION, MFA & USAGE PROFILE ROUTES --------------------
+
+app.get('/api/auth/bootstrap-status', async (_req, res) => {
+  try {
+    const status = await getAdminBootstrapStatus();
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Unable to check bootstrap status.' });
+  }
+});
+
+app.post('/api/auth/admin-setup', rateLimit(20), async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || typeof email !== 'string') {
+      return res.status(400).json({ error: 'Administrator email is required.' });
+    }
+    const pwdErr = validatePasswordStrength(password);
+    if (pwdErr) {
+      return res.status(400).json({ error: pwdErr });
+    }
+    const passwordHash = await hashPassword(password);
+    const result = await claimInitialAdminPassword(email, passwordHash);
+    if (!result.ok) {
+      return res.status(403).json({ error: result.error });
+    }
+
+    const updatedUser = (await recordUserLogin(result.user.id)) ?? result.user;
+    await recordUserActivity({
+      userId: updatedUser.id,
+      eventType: 'sign_in',
+      section: 'auth',
+      detail: 'Completed initial administrator credential setup',
+      ipAddress: req.ip,
+    });
+
+    if (updatedUser.mfaEnabled) {
+      const mfaChallengeToken = signAuthToken(
+        {
+          typ: 'mfa_challenge',
+          sub: updatedUser.id,
+          uid: updatedUser.uid,
+          email: updatedUser.email,
+          mfaVerified: false,
+        },
+        300
+      );
+      return res.json({
+        requiresMfa: true,
+        mfaChallengeToken,
+        email: updatedUser.email,
+        methods: ['totp', 'recovery'],
+      });
+    }
+
+    const token = signAuthToken({
+      typ: 'session',
+      sub: updatedUser.id,
+      uid: updatedUser.uid,
+      email: updatedUser.email,
+      mfaVerified: true,
+    });
+    setSessionCookie(res, req, token);
+    res.json({
+      requiresMfa: false,
+      token,
+      user: toPublicUser(updatedUser),
+    });
+  } catch (err: any) {
+    console.error('Admin setup error:', err);
+    res.status(500).json({ error: 'Failed to complete administrator setup.' });
+  }
+});
+
+app.post('/api/auth/register', rateLimit(30), async (req, res) => {
+  try {
+    const { email, displayName, password } = req.body || {};
+    if (!email || typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ error: 'A valid email address is required.' });
+    }
+    if (!displayName || typeof displayName !== 'string' || displayName.trim().length < 2) {
+      return res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+    }
+    const pwdErr = validatePasswordStrength(password);
+    if (pwdErr) {
+      return res.status(400).json({ error: pwdErr });
+    }
+
+    const existing = await getUserByEmail(email);
+    if (existing) {
+      return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+    }
+
+    const passwordHash = await hashPassword(password);
+    const created = await createPasswordUser({
+      email: email.trim(),
+      displayName: displayName.trim().slice(0, 80),
+      passwordHash,
+    });
+
+    await recordUserActivity({
+      userId: created.id,
+      eventType: 'sign_in',
+      section: 'auth',
+      detail: 'Created member account and signed in',
+      ipAddress: req.ip,
+    });
+
+    const token = signAuthToken({
+      typ: 'session',
+      sub: created.id,
+      uid: created.uid,
+      email: created.email,
+      mfaVerified: true,
+    });
+    setSessionCookie(res, req, token);
+
+    res.status(201).json({
+      requiresMfa: false,
+      token,
+      user: toPublicUser(created),
+    });
+  } catch (err: any) {
+    console.error('Register error:', err);
+    res.status(500).json({ error: 'Failed to create account.' });
+  }
+});
+
+app.post('/api/auth/login', rateLimit(30), async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || typeof email !== 'string' || !password || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    let user = await getUserByEmail(normalizedEmail);
+
+    const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+    let passwordMatches = false;
+
+    if (envPasscode && isConfiguredAdminEmail(normalizedEmail)) {
+      const a = Buffer.from(password, 'utf8');
+      const b = Buffer.from(envPasscode, 'utf8');
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        passwordMatches = true;
+        if (!user) {
+          user = await getUserByEmail(normalizedEmail);
+        }
+      }
+    }
+
+    if (!passwordMatches && user?.passwordHash) {
+      passwordMatches = await verifyPassword(password, user.passwordHash);
+    }
+
+    if (!user || !passwordMatches) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    if (user.mfaEnabled) {
+      const mfaChallengeToken = signAuthToken(
+        {
+          typ: 'mfa_challenge',
+          sub: user.id,
+          uid: user.uid,
+          email: user.email,
+          mfaVerified: false,
+        },
+        300
+      );
+      return res.json({
+        requiresMfa: true,
+        mfaChallengeToken,
+        email: user.email,
+        methods: ['totp', 'recovery'],
+      });
+    }
+
+    const updatedUser = (await recordUserLogin(user.id)) ?? user;
+    await recordUserActivity({
+      userId: updatedUser.id,
+      eventType: 'sign_in',
+      section: 'auth',
+      detail: 'Signed in with email and password',
+      ipAddress: req.ip,
+    });
+
+    const token = signAuthToken({
+      typ: 'session',
+      sub: updatedUser.id,
+      uid: updatedUser.uid,
+      email: updatedUser.email,
+      mfaVerified: true,
+    });
+    setSessionCookie(res, req, token);
+
+    res.json({
+      requiresMfa: false,
+      token,
+      user: toPublicUser(updatedUser),
+    });
+  } catch (err: any) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Sign-in failed.' });
+  }
+});
+
+app.post('/api/auth/mfa/verify', rateLimit(30), optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const { mfaChallengeToken, code } = req.body || {};
+    if (!code || typeof code !== 'string') {
+      return res.status(400).json({ error: 'Verification code is required.' });
+    }
+
+    let user = req.dbUser;
+    let mode: 'password' | 'firebase' = 'firebase';
+
+    if (mfaChallengeToken && typeof mfaChallengeToken === 'string') {
+      const payload = verifyAuthToken(mfaChallengeToken, 'mfa_challenge');
+      if (!payload) {
+        return res.status(401).json({ error: 'MFA challenge expired. Please sign in again.' });
+      }
+      const fetched = await getUserById(payload.sub);
+      if (!fetched) return res.status(401).json({ error: 'User account not found.' });
+      user = fetched;
+      mode = 'password';
+    } else if (!user) {
+      return res.status(401).json({ error: 'Authentication session required for MFA verification.' });
+    }
+
+    if (!user.mfaEnabled || !user.mfaSecret) {
+      return res.status(400).json({ error: 'Multi-factor authentication is not active on this account.' });
+    }
+
+    const cleaned = code.trim();
+    let verified = false;
+    let usedRecovery = false;
+
+    if (/^\d{6}$/.test(cleaned.replace(/\s+/g, ''))) {
+      verified = verifyTotpCode(user.mfaSecret, cleaned);
+    } else {
+      const recoveryCheck = verifyAndConsumeRecoveryCode(user.mfaRecoveryHashes, cleaned);
+      if (recoveryCheck.valid) {
+        verified = true;
+        usedRecovery = true;
+        await db
+          .update(users)
+          .set({ mfaRecoveryHashes: recoveryCheck.remainingHashesJson, updatedAt: new Date() })
+          .where(eq(users.id, user.id));
+      }
+    }
+
+    if (!verified) {
+      return res.status(401).json({
+        error: 'Invalid verification code. Enter the 6-digit authenticator code or an unused backup recovery code.',
+      });
+    }
+
+    const updatedUser = (await recordUserLogin(user.id)) ?? user;
+    await recordUserActivity({
+      userId: updatedUser.id,
+      eventType: 'mfa_verified',
+      section: 'auth',
+      detail: usedRecovery
+        ? 'Completed multi-factor sign-in with backup recovery code'
+        : 'Completed multi-factor sign-in with authenticator code',
+      ipAddress: req.ip,
+    });
+
+    if (mode === 'password') {
+      const token = signAuthToken({
+        typ: 'session',
+        sub: updatedUser.id,
+        uid: updatedUser.uid,
+        email: updatedUser.email,
+        mfaVerified: true,
+      });
+      setSessionCookie(res, req, token);
+      return res.json({
+        verified: true,
+        token,
+        user: toPublicUser(updatedUser),
+      });
+    }
+
+    const mfaAssertionToken = signAuthToken({
+      typ: 'mfa_assertion',
+      sub: updatedUser.id,
+      uid: updatedUser.uid,
+      email: updatedUser.email,
+      mfaVerified: true,
+    });
+    return res.json({
+      verified: true,
+      mfaAssertionToken,
+      user: toPublicUser(updatedUser),
+    });
+  } catch (err: any) {
+    console.error('MFA verify error:', err);
+    res.status(500).json({ error: 'Failed to verify multi-factor code.' });
+  }
+});
+
+app.post('/api/auth/firebase-session', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const updatedUser = (await recordUserLogin(user.id)) ?? user;
+    await recordUserActivity({
+      userId: updatedUser.id,
+      eventType: 'sign_in',
+      section: 'auth',
+      detail: 'Authenticated with Google Sign-In',
+      ipAddress: req.ip,
+    });
+    res.json({
+      user: toPublicUser(updatedUser),
+      mfaRequired: Boolean(updatedUser.mfaEnabled && !req.mfaVerified),
+      mfaVerified: Boolean(req.mfaVerified),
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Unable to initialize session.' });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  clearSessionCookie(res, req);
+  res.json({ signedOut: true });
+});
+
+app.get('/api/profile', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const usage = await getUserUsageSummary(user.id, user.role === 'admin');
+    let recoveryCodesRemaining = 0;
+    try {
+      const parsed = JSON.parse(user.mfaRecoveryHashes || '[]');
+      if (Array.isArray(parsed)) recoveryCodesRemaining = parsed.length;
+    } catch {
+      recoveryCodesRemaining = 0;
+    }
+    res.json({
+      user: toPublicUser(user),
+      usage,
+      recoveryCodesRemaining,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Unable to load usage profile.' });
+  }
+});
+
+app.patch('/api/profile', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const displayName = String(req.body?.displayName || '').trim();
+    if (displayName.length < 2 || displayName.length > 80) {
+      return res.status(400).json({ error: 'Display name must be between 2 and 80 characters.' });
+    }
+    const [updated] = await db
+      .update(users)
+      .set({ displayName, updatedAt: new Date() })
+      .where(eq(users.id, req.dbUser!.id))
+      .returning();
+
+    await recordUserActivity({
+      userId: req.dbUser!.id,
+      eventType: 'profile_update',
+      section: 'profile',
+      detail: `Updated display name to ${displayName}`,
+      ipAddress: req.ip,
+    });
+
+    res.json({ user: toPublicUser(updated) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to update profile.' });
+  }
+});
+
+app.post('/api/profile/activity', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const allowedEvents = new Set(['page_view', 'export', 'search']);
+    const eventType = String(req.body?.eventType || '');
+    const section = String(req.body?.section || '').slice(0, 40);
+    const detail = String(req.body?.detail || '').slice(0, 160);
+    if (!allowedEvents.has(eventType) || !section || !detail) {
+      return res.status(400).json({ error: 'Invalid activity payload.' });
+    }
+    await recordUserActivity({
+      userId: req.dbUser!.id,
+      eventType,
+      section,
+      detail,
+      ipAddress: req.ip,
+    });
+    res.json({ recorded: true });
+  } catch {
+    res.status(500).json({ error: 'Failed to record activity.' });
+  }
+});
+
+app.post('/api/profile/password', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const { currentPassword, newPassword } = req.body || {};
+    if (user.passwordHash) {
+      if (!currentPassword || !(await verifyPassword(currentPassword, user.passwordHash))) {
+        return res.status(401).json({ error: 'Current password is incorrect.' });
+      }
+    }
+    const pwdErr = validatePasswordStrength(newPassword);
+    if (pwdErr) {
+      return res.status(400).json({ error: pwdErr });
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    const [updated] = await db
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(users.id, user.id))
+      .returning();
+
+    await recordUserActivity({
+      userId: user.id,
+      eventType: 'profile_update',
+      section: 'profile',
+      detail: user.passwordHash ? 'Updated account password' : 'Set account password',
+      ipAddress: req.ip,
+    });
+
+    res.json({ updated: true, user: toPublicUser(updated) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to update password.' });
+  }
+});
+
+app.post('/api/profile/mfa/setup', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const secret = generateTotpSecret();
+    const otpauthUri = buildOtpAuthUri(user.email, secret);
+    const qrDataUrl = await QRCode.toDataURL(otpauthUri, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#0f172a', light: '#ffffff' },
+    });
+
+    await db
+      .update(users)
+      .set({ mfaPendingSecret: secret, updatedAt: new Date() })
+      .where(eq(users.id, user.id));
+
+    res.json({ secret, otpauthUri, qrDataUrl });
+  } catch (err: any) {
+    console.error('MFA setup error:', err);
+    res.status(500).json({ error: 'Unable to initialize authenticator setup.' });
+  }
+});
+
+app.post('/api/profile/mfa/confirm', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const code = String(req.body?.code || '');
+    if (!user.mfaPendingSecret) {
+      return res.status(400).json({ error: 'No pending MFA setup found. Start setup first.' });
+    }
+
+    if (!verifyTotpCode(user.mfaPendingSecret, code)) {
+      return res.status(400).json({ error: 'Invalid 6-digit code. Check your authenticator app and try again.' });
+    }
+
+    const recoveryCodes = generateRecoveryCodes(8);
+    const hashedCodes = JSON.stringify(recoveryCodes.map((c) => hashRecoveryCode(c)));
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        mfaEnabled: true,
+        mfaMethod: 'totp',
+        mfaSecret: user.mfaPendingSecret,
+        mfaPendingSecret: null,
+        mfaRecoveryHashes: hashedCodes,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id))
+      .returning();
+
+    await recordUserActivity({
+      userId: user.id,
+      eventType: 'mfa_enrolled',
+      section: 'profile',
+      detail: 'Enabled multi-factor authentication (TOTP Authenticator)',
+      ipAddress: req.ip,
+    });
+
+    const responsePayload: Record<string, unknown> = {
+      enabled: true,
+      recoveryCodes,
+      user: toPublicUser(updated),
+    };
+
+    if (req.authProvider === 'password') {
+      const sessionTok = signAuthToken({
+        typ: 'session',
+        sub: updated.id,
+        uid: updated.uid,
+        email: updated.email,
+        mfaVerified: true,
+      });
+      setSessionCookie(res, req, sessionTok);
+      responsePayload.token = sessionTok;
+    } else {
+      responsePayload.mfaAssertionToken = signAuthToken({
+        typ: 'mfa_assertion',
+        sub: updated.id,
+        uid: updated.uid,
+        email: updated.email,
+        mfaVerified: true,
+      });
+    }
+
+    res.json(responsePayload);
+  } catch (err: any) {
+    console.error('MFA confirm error:', err);
+    res.status(500).json({ error: 'Failed to activate multi-factor authentication.' });
+  }
+});
+
+app.post('/api/profile/mfa/recovery-codes', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const code = String(req.body?.code || '');
+    if (!user.mfaEnabled || !user.mfaSecret) {
+      return res.status(400).json({ error: 'MFA is not enabled on this account.' });
+    }
+    if (!verifyTotpCode(user.mfaSecret, code)) {
+      return res.status(401).json({ error: 'Valid 6-digit authenticator code is required.' });
+    }
+
+    const recoveryCodes = generateRecoveryCodes(8);
+    const hashedCodes = JSON.stringify(recoveryCodes.map((c) => hashRecoveryCode(c)));
+
+    await db
+      .update(users)
+      .set({ mfaRecoveryHashes: hashedCodes, updatedAt: new Date() })
+      .where(eq(users.id, user.id));
+
+    await recordUserActivity({
+      userId: user.id,
+      eventType: 'profile_update',
+      section: 'profile',
+      detail: 'Regenerated MFA backup recovery codes',
+      ipAddress: req.ip,
+    });
+
+    res.json({ recoveryCodes });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to regenerate recovery codes.' });
+  }
+});
+
+app.post('/api/profile/mfa/disable', requireAuth, requireMfaVerified, async (req: AuthRequest, res) => {
+  try {
+    const user = req.dbUser!;
+    const code = String(req.body?.code || '').trim();
+    if (!user.mfaEnabled || !user.mfaSecret) {
+      return res.status(400).json({ error: 'MFA is not enabled on this account.' });
+    }
+
+    const totpOk = verifyTotpCode(user.mfaSecret, code);
+    const recoveryOk = !totpOk && verifyAndConsumeRecoveryCode(user.mfaRecoveryHashes, code).valid;
+    if (!totpOk && !recoveryOk) {
+      return res.status(401).json({ error: 'Valid authenticator or recovery code required to disable MFA.' });
+    }
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        mfaEnabled: false,
+        mfaMethod: 'none',
+        mfaSecret: null,
+        mfaPendingSecret: null,
+        mfaRecoveryHashes: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, user.id))
+      .returning();
+
+    await recordUserActivity({
+      userId: user.id,
+      eventType: 'mfa_disabled',
+      section: 'profile',
+      detail: 'Disabled multi-factor authentication',
+      ipAddress: req.ip,
+    });
+
+    res.json({ enabled: false, user: toPublicUser(updated) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to disable MFA.' });
+  }
 });
 
 app.get('/api/seasons', async (_req, res) => {
@@ -329,18 +999,32 @@ app.get('/api/matches/:id', async (req, res) => {
     if (!detail) {
       return res.status(404).json({ error: 'Match not found.' });
     }
-    const [allTeams, allPlayers, allComps, allSeasons] = await Promise.all([
+    const [allTeams, allPlayers, allComps, allSeasons, allMatches] = await Promise.all([
       listTeams(true),
       listPlayers(),
       listCompetitions(),
       listSeasons(),
+      detail.match.status === 'scheduled' ? listMatches({}) : Promise.resolve([]),
     ]);
+
+    let prediction = null;
+    if (detail.match.status === 'scheduled' && allMatches.length > 0) {
+      const mlModel = trainScorelineModel(allTeams, allMatches, { horizon: 'all' });
+      prediction = mlModel.predictMatchup(detail.match.homeTeamId, detail.match.awayTeamId, {
+        matchId: detail.match.id,
+        matchweek: detail.match.matchweek,
+        matchDate: new Date(detail.match.matchDate).toISOString(),
+        venue: detail.match.venue,
+      });
+    }
+
     res.json({
       ...detail,
       teams: allTeams,
       players: allPlayers,
       competitions: allComps,
       seasons: allSeasons,
+      prediction,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Unable to load match details.' });
@@ -506,6 +1190,88 @@ app.get('/api/comparison', async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Unable to compute team comparison.' });
+  }
+});
+
+app.get('/api/predictions', rateLimit(90), async (req, res) => {
+  try {
+    const rawHorizon = String(req.query.horizon || 'all');
+    const horizon: TrainingHorizon =
+      rawHorizon === 'recent_3_seasons' || rawHorizon === 'current_season' ? rawHorizon : 'all';
+    const seasonId = await resolveSeasonId(req.query.seasonId as string | undefined);
+
+    const [allTeams, allMatches] = await Promise.all([
+      listTeams(false),
+      listMatches({}),
+    ]);
+
+    const trained = trainScorelineModel(allTeams, allMatches, {
+      horizon,
+      activeSeasonId: seasonId,
+    });
+
+    const scheduledMatches = allMatches
+      .filter((m) => m.status === 'scheduled' && (!seasonId || m.seasonId === seasonId))
+      .sort((a, b) => new Date(a.matchDate).getTime() - new Date(b.matchDate).getTime());
+
+    const upcomingPredictions = scheduledMatches
+      .map((m) =>
+        trained.predictMatchup(m.homeTeamId, m.awayTeamId, {
+          matchId: m.id,
+          matchweek: m.matchweek,
+          matchDate: new Date(m.matchDate).toISOString(),
+          venue: m.venue,
+        })
+      )
+      .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+    const reqHomeId = Number(req.query.homeTeamId);
+    const reqAwayId = Number(req.query.awayTeamId);
+    const neutralVenue = req.query.neutralVenue === 'true';
+
+    const defaultHome =
+      upcomingPredictions[0]?.homeTeam.id ??
+      trained.teamStrengths[0]?.team.id ??
+      allTeams[0]?.id;
+    const defaultAway =
+      upcomingPredictions[0]?.awayTeam.id ??
+      trained.teamStrengths[1]?.team.id ??
+      allTeams[1]?.id;
+
+    let homeId = allTeams.some((t) => t.id === reqHomeId) ? reqHomeId : defaultHome;
+    let awayId = allTeams.some((t) => t.id === reqAwayId) ? reqAwayId : defaultAway;
+    if (homeId === awayId) {
+      awayId = allTeams.find((t) => t.id !== homeId)?.id ?? awayId;
+    }
+
+    const selectedPrediction =
+      homeId && awayId && homeId !== awayId
+        ? trained.predictMatchup(homeId, awayId, { neutralVenue })
+        : null;
+
+    res.json({
+      model: {
+        horizon: trained.horizon,
+        matchesTrained: trained.matchesTrained,
+        epochsRun: trained.epochsRun,
+        baseRateMu: trained.baseRateMu,
+        homeAdvantageGamma: trained.homeAdvantageGamma,
+        dixonColesRho: trained.dixonColesRho,
+        eloWeight: trained.eloWeight,
+        formWeight: trained.formWeight,
+        h2hWeight: trained.h2hWeight,
+        referenceDateIso: trained.referenceDateIso,
+      },
+      teams: allTeams,
+      teamStrengths: trained.teamStrengths,
+      backtest: trained.backtest,
+      upcomingPredictions,
+      selectedPrediction,
+      seasonId,
+    });
+  } catch (err: any) {
+    console.error('Prediction model error:', err);
+    res.status(500).json({ error: err.message || 'Unable to generate ML match predictions.' });
   }
 });
 
@@ -686,7 +1452,7 @@ app.get('/api/export/players.csv', async (req, res) => {
 
 // -------------------- ADMIN API ROUTES (PROTECTED) --------------------
 
-app.use('/api/admin', rateLimit(120), requireAuth, requireAdmin);
+app.use('/api/admin', rateLimit(120), requireAuth, requireMfaVerified, requireAdmin);
 
 app.post('/api/admin/teams', async (req: AuthRequest, res) => {
   try {
@@ -1328,14 +2094,18 @@ app.get('/api/admin/system-health', async (_req, res) => {
 
 async function startServer() {
   const httpServer = http.createServer(app);
+  httpServer.on('error', (err) => {
+    console.error('HTTP server error:', err);
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ...(hmrDisabled ? { ws: false as const } : {}),
       },
       appType: 'spa',
     });
@@ -1353,4 +2123,11 @@ async function startServer() {
   });
 }
 
-startServer();
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
+});
+
+startServer().catch((err) => {
+  console.error('Failed to start Cedi Kicks server:', err);
+  process.exit(1);
+});
